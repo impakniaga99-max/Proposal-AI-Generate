@@ -297,8 +297,8 @@ export default function App() {
         throw new Error(
           payload.error ||
             (formData.bahasa === 'english'
-              ? 'Unable to generate proposal. Please try again.'
-              : 'Tidak dapat menjana kertas kerja. Sila cuba lagi.')
+              ? `Unable to generate proposal (HTTP ${response.status}). Please try again.`
+              : `Tidak dapat menjana kertas kerja (HTTP ${response.status}). Sila cuba lagi.`)
         );
       }
 
