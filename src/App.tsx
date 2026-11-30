@@ -18,6 +18,16 @@ import {
   getTodayIsoDate,
 } from './lib/proposalUtils';
 import { exportProposalToDocx } from './lib/docxExport';
+import {
+  deleteDraftFromFirestore,
+  fetchDraftsFromFirestore,
+  fetchSettingsFromFirestore,
+  getFirebaseAnalytics,
+  syncDraftToFirestore,
+  syncSettingsToFirestore,
+  trackFirebaseEvent,
+  updateDraftStatusInFirestore,
+} from './lib/firebase';
 import { Navbar, type WorkspaceTab } from './components/Navbar';
 import { ProposalForm } from './components/ProposalForm';
 import {
@@ -153,6 +163,50 @@ export default function App() {
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    void getFirebaseAnalytics();
+
+    let cancelled = false;
+    (async () => {
+      const [cloudDrafts, cloudSettings] = await Promise.all([
+        fetchDraftsFromFirestore(),
+        fetchSettingsFromFirestore(),
+      ]);
+      if (cancelled) return;
+
+      if (cloudDrafts && cloudDrafts.length > 0) {
+        setDrafts((prev) => {
+          const merged = new Map<string, SavedProposalDraft>();
+          for (const d of prev) merged.set(d.id, d);
+          for (const cd of cloudDrafts) {
+            const existing = merged.get(cd.id);
+            const cdTime = cd.updatedAt || cd.createdAt || '';
+            const existingTime = existing ? existing.updatedAt || existing.createdAt || '' : '';
+            if (!existing || cdTime > existingTime) {
+              merged.set(cd.id, { ...cd, status: cd.status || 'Draf' });
+            }
+          }
+          return Array.from(merged.values())
+            .sort((a, b) =>
+              (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+            )
+            .slice(0, 25);
+        });
+      }
+
+      if (cloudSettings?.branding) {
+        setBranding((prev) => ({ ...prev, ...cloudSettings.branding }));
+      }
+      if (cloudSettings?.trainerProfile) {
+        setTrainerProfile((prev) => ({ ...prev, ...cloudSettings.trainerProfile }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     try {
       localStorage.setItem(BRANDING_STORAGE_KEY, JSON.stringify(branding));
     } catch {
@@ -249,6 +303,11 @@ export default function App() {
       }
 
       setAiContent(payload.proposal);
+      void trackFirebaseEvent('generate_proposal', {
+        language: formData.bahasa,
+        days: formData.bilanganHari,
+        participants: formData.bilanganPeserta,
+      });
 
       if (window.innerWidth < 1024) {
         setTimeout(() => {
@@ -318,6 +377,7 @@ export default function App() {
           [section]: payload.refined,
         } as AIProposalContent;
       });
+      void trackFirebaseEvent('refine_section', { section, action });
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Gagal menghalus kandungan bahagian ini.'
@@ -355,6 +415,9 @@ export default function App() {
     setActiveProposalId(docId);
     setJustSavedDraft(true);
     setTimeout(() => setJustSavedDraft(false), 2200);
+    void syncDraftToFirestore(nextDraft);
+    void syncSettingsToFirestore(branding, trainerProfile);
+    void trackFirebaseEvent('save_draft', { language: formData.bahasa });
   };
 
   const handleOpenDraft = (draft: SavedProposalDraft) => {
@@ -372,6 +435,7 @@ export default function App() {
       setActiveProposalStatus(status);
     }
     setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, status } : d)));
+    void updateDraftStatusInFirestore(id, status);
   };
 
   const handleDeleteDraft = (id: string) => {
@@ -379,6 +443,7 @@ export default function App() {
       setActiveProposalId(null);
     }
     setDrafts((prev) => prev.filter((d) => d.id !== id));
+    void deleteDraftFromFirestore(id);
   };
 
   const handleExportDocx = async () => {
@@ -387,6 +452,7 @@ export default function App() {
     setErrorMessage(null);
     try {
       await exportProposalToDocx(formData, aiContent, branding, trainerProfile);
+      void trackFirebaseEvent('export_word', { language: formData.bahasa });
     } catch (err) {
       console.error('Word export failed:', err);
       setErrorMessage(
@@ -480,6 +546,10 @@ export default function App() {
         formData.namaProgram.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_') ||
         'Kertas_Kerja_Impak_Niaga';
       pdf.save(`${safeFilename}.pdf`);
+      void trackFirebaseEvent('export_pdf', {
+        language: formData.bahasa,
+        pages: pageElements.length,
+      });
     } catch (err: unknown) {
       console.error('PDF export failed:', err);
       setErrorMessage(
