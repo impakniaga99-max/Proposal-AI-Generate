@@ -149,25 +149,54 @@ async function generateWithFallback(
       'gemini-3.1-flash-lite'
     );
 
+  const call25Flash = () =>
+    withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: prompt,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema,
+        },
+      }),
+      25000,
+      'gemini-2.5-flash'
+    );
+
+  const isRetryableModelErr = (err: unknown): boolean => {
+    const status = (err as { status?: number })?.status;
+    const msg = (err as { message?: string })?.message || '';
+    return (
+      status === 404 ||
+      status === 503 ||
+      status === 504 ||
+      status === 429 ||
+      msg.includes('NOT_FOUND') ||
+      msg.includes('UNAVAILABLE') ||
+      msg.includes('404') ||
+      msg.includes('503') ||
+      msg.includes('504') ||
+      msg.toLowerCase().includes('timeout')
+    );
+  };
+
   try {
     return await callHydrogen();
   } catch (primaryErr: unknown) {
-    const primaryStatus = (primaryErr as { status?: number })?.status;
-    const primaryMsg = (primaryErr as { message?: string })?.message || '';
-    const shouldFallback =
-      primaryStatus === 503 ||
-      primaryStatus === 504 ||
-      primaryStatus === 429 ||
-      primaryMsg.includes('UNAVAILABLE') ||
-      primaryMsg.includes('503') ||
-      primaryMsg.includes('504') ||
-      primaryMsg.toLowerCase().includes('timeout');
-
-    if (shouldFallback) {
-      console.warn(`Primary model fallback triggered (${primaryStatus ?? 'timeout'}): ${primaryMsg}`);
-      return await callFlashLite();
+    if (!isRetryableModelErr(primaryErr)) {
+      throw primaryErr;
     }
-    throw primaryErr;
+    console.warn('Primary model fallback triggered:', primaryErr);
+    try {
+      return await callFlashLite();
+    } catch (secondaryErr: unknown) {
+      if (!isRetryableModelErr(secondaryErr)) {
+        throw secondaryErr;
+      }
+      console.warn('Secondary model fallback to gemini-2.5-flash triggered:', secondaryErr);
+      return await call25Flash();
+    }
   }
 }
 
